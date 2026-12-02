@@ -77,6 +77,7 @@ export interface InvoiceItem {
 export interface Invoice {
   id: string;
   date: string;
+  createdAt?: string;
   customer: string;
   mode: string;
   unitsCount: number;
@@ -92,6 +93,7 @@ export interface Expense {
   title: string;
   amount: number;
   date: string;
+  createdAt?: string;
 }
 
 export interface BatchStockItem {

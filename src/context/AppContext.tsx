@@ -172,7 +172,7 @@ interface AppContextType {
   cart: CartItem[];
   invoices: Invoice[];
   expenses: Expense[];
-  addExpense: (title: string, amount: number) => void;
+  addExpense: (title: string, amount: number, customDate?: string) => void;
   deleteExpense: (id: string) => void;
   currentCalcProduct: ProductSpec;
   setCurrentCalcProduct: React.Dispatch<React.SetStateAction<ProductSpec>>;
@@ -182,7 +182,7 @@ interface AppContextType {
   updateCartQty: (prodId: string, delta: number) => void;
   updateCartCustomPrice: (prodId: string, val: string | number) => void;
   clearCart: () => void;
-  completeSale: (customerName: string, discount: number) => void;
+  completeSale: (customerName: string, discount: number, customDate?: string) => void;
   deleteInvoice: (idx: number) => void;
   loadProductIntoCalculator: (prodId: string) => void;
   openProductInCalculator: (prodId: string) => void;
@@ -395,7 +395,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     saveToStorage(currency, rawMaterials, rawProducts, invoices, []);
   };
 
-  const completeSale = (customerName: string, discount: number) => {
+  const buildRecordTimestamps = (customDate?: string) => {
+    const now = new Date();
+    if (customDate && /^\d{4}-\d{2}-\d{2}$/.test(customDate)) {
+      const [y, m, d] = customDate.split('-').map(Number);
+      const chosen = new Date(y, m - 1, d, now.getHours(), now.getMinutes(), now.getSeconds());
+      const dateStr =
+        chosen.toLocaleDateString("ar-EG") +
+        " " +
+        chosen.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
+      return { dateStr, createdAt: chosen.toISOString() };
+    }
+    const dateStr =
+      now.toLocaleDateString("ar-EG") +
+      " " +
+      now.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
+    return { dateStr, createdAt: now.toISOString() };
+  };
+
+  const completeSale = (customerName: string, discount: number, customDate?: string) => {
     if (cart.length === 0) {
       showToast("السلة فارغة! أضف منتجاً واحداً على الأقل لإتمام البيع", "error");
       return;
@@ -432,13 +450,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const grandTotal = Math.max(0, +(subtotal - disc).toFixed(2));
     const netProfit = +(grandTotal - totalCost).toFixed(2);
 
-    const now = new Date();
-    const dateStr = now.toLocaleDateString("ar-EG") + " " + now.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
+    const { dateStr, createdAt } = buildRecordTimestamps(customDate);
     const invId = "INV-" + (1001 + invoices.length);
 
     const newInvoice: Invoice = {
       id: invId,
       date: dateStr,
+      createdAt,
       customer: customerName.trim() || "عميل نقدي مباشر",
       mode: isWholesale ? "جملة (-20%)" : "تجزئة",
       unitsCount: totalUnits,
@@ -474,7 +492,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   // Expenses operations
-  const addExpense = (title: string, amount: number) => {
+  const addExpense = (title: string, amount: number, customDate?: string) => {
     const cleanTitle = title.trim();
     const cleanAmount = Math.max(0, Number(amount) || 0);
     if (!cleanTitle) {
@@ -485,12 +503,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       showToast("يرجى إدخال مبلغ صحيح للمصروف", "error");
       return;
     }
-    const now = new Date();
+    const { dateStr, createdAt } = buildRecordTimestamps(customDate);
     const newExp: Expense = {
       id: "EXP-" + Date.now().toString().slice(-6),
       title: cleanTitle,
       amount: cleanAmount,
-      date: now.toLocaleDateString("ar-EG") + " " + now.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" })
+      date: dateStr,
+      createdAt
     };
     const updated = [newExp, ...expenses];
     setExpenses(updated);
