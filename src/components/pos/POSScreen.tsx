@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { EnrichedCartItem, Invoice, Expense } from '../../types';
+import { extractMonthKey, formatMonthLabel, getCurrentMonthKey, getTodayDateInput } from '../../utils/datePeriod';
 
 const CATEGORIES = ["الكل", "كريمات", "سيروم", "عناية بالشعر", "غسول وتونر", "عناية بالجسم", "واقي شمسي"];
 
@@ -46,34 +47,68 @@ export const POSScreen: React.FC = () => {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [customerName, setCustomerName] = useState('');
+  const [invoiceDate, setInvoiceDate] = useState(() => getTodayDateInput());
   const [discount, setDiscount] = useState<number>(0);
   const [showMobileCartModal, setShowMobileCartModal] = useState(false);
   const [showMobileStats, setShowMobileStats] = useState(false);
 
   // Business & Expenses State
+  const currentMonthKey = getCurrentMonthKey();
+  const [reportPeriod, setReportPeriod] = useState<string>(currentMonthKey);
   const [historyTab, setHistoryTab] = useState<'invoices' | 'expenses' | 'analytics'>('invoices');
   const [isExpenseModalOpen, setIsExpenseModalOpen] = useState(false);
   const [modalExpenseTitle, setModalExpenseTitle] = useState('');
   const [modalExpenseAmount, setModalExpenseAmount] = useState('');
+  const [modalExpenseDate, setModalExpenseDate] = useState(() => getTodayDateInput());
   const [inlineExpenseTitle, setInlineExpenseTitle] = useState('');
   const [inlineExpenseAmount, setInlineExpenseAmount] = useState('');
+  const [inlineExpenseDate, setInlineExpenseDate] = useState(() => getTodayDateInput());
 
-  // Compute Sales & COGS stats
+  const availableMonths = useMemo(() => {
+    const monthSet = new Set<string>([currentMonthKey]);
+    invoices.forEach(inv => {
+      const key = extractMonthKey(inv.date, inv.createdAt);
+      if (key) monthSet.add(key);
+    });
+    expenses.forEach(exp => {
+      const key = extractMonthKey(exp.date, exp.createdAt);
+      if (key) monthSet.add(key);
+    });
+    return Array.from(monthSet).sort((a, b) => b.localeCompare(a));
+  }, [invoices, expenses, currentMonthKey]);
+
+  const filteredInvoiceEntries = useMemo(() => {
+    const entries = invoices.map((inv, originalIdx) => ({ inv, originalIdx }));
+    if (reportPeriod === 'all') return entries;
+    return entries.filter(({ inv }) => extractMonthKey(inv.date, inv.createdAt) === reportPeriod);
+  }, [invoices, reportPeriod]);
+
+  const filteredExpenses = useMemo(() => {
+    if (reportPeriod === 'all') return expenses;
+    return expenses.filter(exp => extractMonthKey(exp.date, exp.createdAt) === reportPeriod);
+  }, [expenses, reportPeriod]);
+
+  const activePeriodLabel =
+    reportPeriod === currentMonthKey
+      ? `هذا الشهر (${formatMonthLabel(currentMonthKey)})`
+      : formatMonthLabel(reportPeriod);
+
+  // Compute Sales & COGS stats for active period
   let totalSales = 0;
   let totalCOGS = 0;
   let totalGrossProfit = 0;
   let totalUnits = 0;
 
-  invoices.forEach(inv => {
+  filteredInvoiceEntries.forEach(({ inv }) => {
     totalSales += Number(inv.grandTotal) || 0;
     totalCOGS += Number(inv.totalCost) || 0;
     totalGrossProfit += Number(inv.netProfit) || 0;
     totalUnits += Number(inv.unitsCount) || 0;
   });
 
-  // Compute Expenses & Net Business Profit
+  // Compute Expenses & Net Business Profit for active period
   let totalExpenses = 0;
-  expenses.forEach(exp => {
+  filteredExpenses.forEach(exp => {
     totalExpenses += Number(exp.amount) || 0;
   });
 
@@ -86,9 +121,10 @@ export const POSScreen: React.FC = () => {
     e.preventDefault();
     if (!modalExpenseTitle.trim()) return;
     const amt = fromDisplayPrice(parseFloat(modalExpenseAmount) || 0);
-    addExpense(modalExpenseTitle, amt);
+    addExpense(modalExpenseTitle, amt, modalExpenseDate);
     setModalExpenseTitle('');
     setModalExpenseAmount('');
+    setModalExpenseDate(getTodayDateInput());
     setIsExpenseModalOpen(false);
   };
 
@@ -96,9 +132,10 @@ export const POSScreen: React.FC = () => {
     e.preventDefault();
     if (!inlineExpenseTitle.trim()) return;
     const amt = fromDisplayPrice(parseFloat(inlineExpenseAmount) || 0);
-    addExpense(inlineExpenseTitle, amt);
+    addExpense(inlineExpenseTitle, amt, inlineExpenseDate);
     setInlineExpenseTitle('');
     setInlineExpenseAmount('');
+    setInlineExpenseDate(getTodayDateInput());
   };
 
   // Compute cart enriched data
@@ -228,25 +265,37 @@ export const POSScreen: React.FC = () => {
   };
 
   const handleCheckout = () => {
-    completeSale(customerName, safeDiscountInYER);
+    completeSale(customerName, safeDiscountInYER, invoiceDate);
     setCustomerName('');
     setDiscount(0);
+    setInvoiceDate(getTodayDateInput());
     setShowMobileCartModal(false);
   };
 
   // Shared Cart Panel Content for both Desktop and Mobile Drawer
   const renderCartContent = () => (
     <div className="space-y-4">
-      {/* Customer Name */}
-      <div>
-        <label className="block text-xs font-bold text-slate-700 mb-1">اسم العميل / الصيدلية:</label>
-        <input
-          type="text"
-          value={customerName}
-          onChange={e => setCustomerName(e.target.value)}
-          placeholder="عميل نقدي مباشر"
-          className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm bg-slate-50 focus:bg-white focus:outline-none focus:border-emeraldLab-600 transition"
-        />
+      {/* Customer Name & Invoice Date */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div>
+          <label className="block text-xs font-bold text-slate-700 mb-1">اسم العميل / الصيدلية:</label>
+          <input
+            type="text"
+            value={customerName}
+            onChange={e => setCustomerName(e.target.value)}
+            placeholder="عميل نقدي مباشر"
+            className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm bg-slate-50 focus:bg-white focus:outline-none focus:border-emeraldLab-600 transition"
+          />
+        </div>
+        <div>
+          <label className="block text-xs font-bold text-slate-700 mb-1">تاريخ الفاتورة:</label>
+          <input
+            type="date"
+            value={invoiceDate}
+            onChange={e => setInvoiceDate(e.target.value)}
+            className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm bg-slate-50 focus:bg-white focus:outline-none focus:border-emeraldLab-600 transition font-bold text-slate-700"
+          />
+        </div>
       </div>
 
       {/* Cart Items List */}
@@ -374,6 +423,59 @@ export const POSScreen: React.FC = () => {
 
   return (
     <div className="space-y-4 sm:space-y-6">
+      {/* Report Period Switcher */}
+      <div className="bg-white rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-sm border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2 text-xs font-extrabold text-slate-700">
+          <div className="w-7 h-7 rounded-lg bg-emeraldLab-50 text-emeraldLab-800 flex items-center justify-center text-sm shrink-0">
+            <i className="ph-bold ph-calendar-blank"></i>
+          </div>
+          <span>نطاق التقارير والإحصائيات:</span>
+          <span className="px-2 py-0.5 rounded-lg bg-emeraldLab-50 text-emeraldLab-800 border border-emeraldLab-200/70 text-[11px] font-extrabold">
+            {activePeriodLabel}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setReportPeriod(currentMonthKey)}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+              reportPeriod === currentMonthKey
+                ? 'bg-emeraldLab-800 text-white shadow-sm'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            هذا الشهر
+          </button>
+          <button
+            type="button"
+            onClick={() => setReportPeriod('all')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+              reportPeriod === 'all'
+                ? 'bg-emeraldLab-800 text-white shadow-sm'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            كل الفترات
+          </button>
+          <select
+            value={reportPeriod}
+            onChange={e => setReportPeriod(e.target.value)}
+            aria-label="اختر شهر التقرير"
+            className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white text-xs font-bold text-slate-700 focus:outline-none focus:border-emeraldLab-600 transition"
+          >
+            {availableMonths.map(monthKey => (
+              <option key={monthKey} value={monthKey}>
+                {monthKey === currentMonthKey
+                  ? `هذا الشهر — ${formatMonthLabel(monthKey)}`
+                  : formatMonthLabel(monthKey)}
+              </option>
+            ))}
+            <option value="all">كل الفترات (الإجمالي)</option>
+          </select>
+        </div>
+      </div>
+
       {/* 1. Mobile Collapsible Summary Card */}
       <div className="sm:hidden bg-white rounded-2xl p-3.5 shadow-sm border border-slate-200/90">
         <div className="flex items-center justify-between">
@@ -440,7 +542,7 @@ export const POSScreen: React.FC = () => {
             </div>
             <div className="bg-slate-50 p-2 rounded-xl">
               <span className="text-[10px] text-slate-400">عدد الفواتير</span>
-              <div className="font-bold text-slate-800">{invoices.length} فاتورة</div>
+              <div className="font-bold text-slate-800">{filteredInvoiceEntries.length} فاتورة</div>
             </div>
           </div>
         )}
@@ -455,7 +557,7 @@ export const POSScreen: React.FC = () => {
             <h3 className="text-lg sm:text-2xl font-extrabold text-slate-900 mt-1">{formatMoney(totalSales)}</h3>
             <span className="text-[11px] text-emerald-600 font-semibold flex items-center gap-1 mt-0.5">
               <i className="ph-bold ph-trend-up"></i>
-              <span>{invoices.length} فاتورة مسجلة</span>
+              <span>{filteredInvoiceEntries.length} فاتورة مسجلة</span>
             </span>
           </div>
           <div className="w-11 h-11 rounded-2xl bg-emeraldLab-50 text-emeraldLab-800 flex items-center justify-center text-xl shrink-0">
@@ -490,7 +592,7 @@ export const POSScreen: React.FC = () => {
             </div>
             <h3 className="text-lg sm:text-2xl font-extrabold text-rose-600 mt-1">{formatMoney(totalExpenses)}</h3>
             <span className="text-[11px] text-rose-700/80 font-medium mt-0.5 block">
-              {expenses.length} بند (إعلانات/عبوات/تشغيل)
+              {filteredExpenses.length} بند (إعلانات/عبوات/تشغيل)
             </span>
           </div>
           <div className="w-11 h-11 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center text-xl shrink-0">
@@ -808,7 +910,7 @@ export const POSScreen: React.FC = () => {
               <span className={`px-1.5 py-0.2 text-[10px] sm:text-xs rounded-full font-bold ${
                 historyTab === 'invoices' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
               }`}>
-                {invoices.length}
+                {filteredInvoiceEntries.length}
               </span>
             </button>
 
@@ -825,7 +927,7 @@ export const POSScreen: React.FC = () => {
               <span className={`px-1.5 py-0.2 text-[10px] sm:text-xs rounded-full font-bold ${
                 historyTab === 'expenses' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
               }`}>
-                {expenses.length}
+                {filteredExpenses.length}
               </span>
             </button>
 
@@ -869,14 +971,14 @@ export const POSScreen: React.FC = () => {
 
             {/* Mobile Card List View (< sm) */}
             <div className="sm:hidden space-y-2.5">
-              {invoices.length === 0 ? (
+              {filteredInvoiceEntries.length === 0 ? (
                 <div className="py-8 text-center text-slate-400 bg-slate-50 rounded-2xl border border-dashed border-slate-200">
                   <i className="ph-duotone ph-receipt text-3xl mb-1 block text-slate-300"></i>
-                  <p className="text-xs font-bold">لا توجد فواتير مبيعات مسجلة بعد</p>
+                  <p className="text-xs font-bold">لا توجد فواتير مبيعات مسجلة في {activePeriodLabel}</p>
                 </div>
               ) : (
-                invoices.map((inv, idx) => (
-                  <div key={inv.id + idx} className="p-3.5 rounded-2xl bg-slate-50/80 border border-slate-200/90 space-y-2.5">
+                filteredInvoiceEntries.map(({ inv, originalIdx }) => (
+                  <div key={inv.id + originalIdx} className="p-3.5 rounded-2xl bg-slate-50/80 border border-slate-200/90 space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="flex items-center gap-1.5">
@@ -913,7 +1015,7 @@ export const POSScreen: React.FC = () => {
                           <span>طباعة</span>
                         </button>
                         <button
-                          onClick={() => deleteInvoice(idx)}
+                          onClick={() => deleteInvoice(originalIdx)}
                           className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 transition"
                           title="حذف الفاتورة"
                         >
@@ -943,16 +1045,16 @@ export const POSScreen: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {invoices.length === 0 ? (
+                  {filteredInvoiceEntries.length === 0 ? (
                     <tr>
                       <td colSpan={9} className="py-8 text-center text-slate-400">
                         <i className="ph-duotone ph-receipt text-3xl mb-1 block text-slate-300"></i>
-                        لا توجد فواتير مبيعات مسجلة بعد
+                        لا توجد فواتير مبيعات مسجلة في {activePeriodLabel}
                       </td>
                     </tr>
                   ) : (
-                    invoices.map((inv, idx) => (
-                      <tr key={inv.id + idx} className="hover:bg-slate-50 transition">
+                    filteredInvoiceEntries.map(({ inv, originalIdx }) => (
+                      <tr key={inv.id + originalIdx} className="hover:bg-slate-50 transition">
                         <td className="py-2.5 px-3 font-extrabold text-emeraldLab-800">{inv.id}</td>
                         <td className="py-2.5 px-3 text-[11px] text-slate-500">{inv.date}</td>
                         <td className="py-2.5 px-3 font-bold text-slate-800">{inv.customer}</td>
@@ -977,7 +1079,7 @@ export const POSScreen: React.FC = () => {
                               <i className="ph-bold ph-printer"></i>
                             </button>
                             <button
-                              onClick={() => deleteInvoice(idx)}
+                              onClick={() => deleteInvoice(originalIdx)}
                               className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 transition"
                               title="حذف"
                             >
@@ -1016,7 +1118,15 @@ export const POSScreen: React.FC = () => {
                   className="flex-1 px-3 py-2 sm:py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm bg-white focus:outline-none focus:border-rose-500 transition font-medium"
                   required
                 />
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+                  <input
+                    type="date"
+                    value={inlineExpenseDate}
+                    onChange={e => setInlineExpenseDate(e.target.value)}
+                    aria-label="تاريخ المصروف"
+                    className="px-3 py-2 sm:py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm bg-white focus:outline-none focus:border-rose-500 transition font-bold text-slate-700"
+                    required
+                  />
                   <div className="relative flex-1 sm:w-36">
                     <input
                       type="number"
@@ -1046,19 +1156,19 @@ export const POSScreen: React.FC = () => {
             {/* Expenses List */}
             <div>
               <div className="flex items-center justify-between text-xs text-slate-500 mb-2">
-                <span>سجل النفقات والمصروفات ({expenses.length} بند)</span>
+                <span>سجل النفقات والمصروفات ({filteredExpenses.length} بند)</span>
                 <span className="font-extrabold text-rose-600">إجمالي النفقات: {formatMoney(totalExpenses)}</span>
               </div>
 
               {/* Mobile Card List View (< sm) */}
               <div className="sm:hidden space-y-2">
-                {expenses.length === 0 ? (
+                {filteredExpenses.length === 0 ? (
                   <div className="py-8 text-center text-slate-400 bg-slate-50 rounded-2xl border border-dashed border-slate-200">
                     <i className="ph-duotone ph-hand-coins text-3xl mb-1 block text-slate-300"></i>
-                    <p className="text-xs font-bold">لا توجد مصروفات مسجلة حتى الآن</p>
+                    <p className="text-xs font-bold">لا توجد مصروفات مسجلة في {activePeriodLabel}</p>
                   </div>
                 ) : (
-                  expenses.map(exp => (
+                  filteredExpenses.map(exp => (
                     <div key={exp.id} className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-2.5">
                       <div className="min-w-0 flex-1">
                         <h4 className="font-bold text-xs text-slate-800 leading-snug">{exp.title}</h4>
@@ -1092,15 +1202,15 @@ export const POSScreen: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {expenses.length === 0 ? (
+                    {filteredExpenses.length === 0 ? (
                       <tr>
                         <td colSpan={5} className="py-8 text-center text-slate-400">
                           <i className="ph-duotone ph-hand-coins text-3xl mb-1 block text-slate-300"></i>
-                          لا توجد مصروفات مسجلة حتى الآن
+                          لا توجد مصروفات مسجلة في {activePeriodLabel}
                         </td>
                       </tr>
                     ) : (
-                      expenses.map(exp => (
+                      filteredExpenses.map(exp => (
                         <tr key={exp.id} className="hover:bg-slate-50 transition">
                           <td className="py-2.5 px-3 font-extrabold text-slate-500 text-[11px]">{exp.id}</td>
                           <td className="py-2.5 px-3 text-[11px] text-slate-500">{exp.date}</td>
@@ -1138,7 +1248,7 @@ export const POSScreen: React.FC = () => {
                     CosineLab Business Financials
                   </span>
                   <h3 className="text-sm sm:text-lg font-black text-slate-900 mt-0.5">
-                    قائمة الدخل والتحليل المالي للأرباح (P&L)
+                    قائمة الدخل والتحليل المالي للأرباح (P&L) — {activePeriodLabel}
                   </h3>
                 </div>
                 <div className="flex items-center gap-2 self-start sm:self-auto">
@@ -1159,7 +1269,7 @@ export const POSScreen: React.FC = () => {
                 <div className="bg-slate-50 border border-slate-200/90 rounded-2xl p-2.5 sm:p-3.5">
                   <span className="text-[10px] sm:text-[11px] text-slate-500 block font-bold">1. المبيعات (+)</span>
                   <div className="text-base sm:text-lg font-black text-slate-900 mt-0.5 sm:mt-1">{formatMoney(totalSales)}</div>
-                  <span className="text-[10px] text-emerald-700 font-bold mt-0.5 block">{invoices.length} فواتير</span>
+                  <span className="text-[10px] text-emerald-700 font-bold mt-0.5 block">{filteredInvoiceEntries.length} فواتير</span>
                 </div>
 
                 {/* 2. COGS */}
@@ -1180,7 +1290,7 @@ export const POSScreen: React.FC = () => {
                 <div className="bg-rose-50/60 border border-rose-200/80 rounded-2xl p-2.5 sm:p-3.5">
                   <span className="text-[10px] sm:text-[11px] text-rose-900/80 block font-bold">4. المصروفات (-)</span>
                   <div className="text-base sm:text-lg font-black text-rose-600 mt-0.5 sm:mt-1">-{formatMoney(totalExpenses)}</div>
-                  <span className="text-[10px] text-rose-800/80 font-bold mt-0.5 block">{expenses.length} بنود نفقات</span>
+                  <span className="text-[10px] text-rose-800/80 font-bold mt-0.5 block">{filteredExpenses.length} بنود نفقات</span>
                 </div>
 
                 {/* 5. Net Business Profit */}
@@ -1316,24 +1426,38 @@ export const POSScreen: React.FC = () => {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  المبلغ ({currencySymbol}):
-                </label>
-                <div className="relative">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    المبلغ ({currencySymbol}):
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      value={modalExpenseAmount}
+                      onChange={e => setModalExpenseAmount(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:bg-white focus:outline-none focus:border-rose-500 transition font-extrabold text-left"
+                      required
+                    />
+                    <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-slate-400 font-bold pointer-events-none">
+                      {currencySymbol}
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    تاريخ المصروف:
+                  </label>
                   <input
-                    type="number"
-                    step="any"
-                    min="0.01"
-                    value={modalExpenseAmount}
-                    onChange={e => setModalExpenseAmount(e.target.value)}
-                    placeholder="0.00"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:bg-white focus:outline-none focus:border-rose-500 transition font-extrabold text-left"
+                    type="date"
+                    value={modalExpenseDate}
+                    onChange={e => setModalExpenseDate(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:bg-white focus:outline-none focus:border-rose-500 transition font-bold text-slate-700"
                     required
                   />
-                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-slate-400 font-bold pointer-events-none">
-                    {currencySymbol}
-                  </span>
                 </div>
               </div>
 
