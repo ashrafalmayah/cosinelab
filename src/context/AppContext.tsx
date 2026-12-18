@@ -13,10 +13,13 @@ import {
   SyncStatus,
   fetchCloudState,
   getSyncMeta,
+  isEmptySnapshot,
   markPendingChanges,
   mergeAppData,
   pushCloudState,
-  saveSyncMeta
+  readLocalSnapshot,
+  saveSyncMeta,
+  snapshotsEqual
 } from '../services/cloudSync';
 import {
   RawMaterial,
@@ -42,6 +45,20 @@ import { SAMPLE_INVOICES } from '../data/sampleInvoices';
 import { SAMPLE_EXPENSES } from '../data/sampleExpenses';
 
 const STORAGE_KEY = "COSINELAB_PWA_STATE_V1";
+
+const FACTORY_CART: CartItem[] = [
+  { prodId: "prod-1", qty: 2, customPrice: null },
+  { prodId: "prod-2", qty: 1, customPrice: null }
+];
+
+const FACTORY_SNAPSHOT: AppDataSnapshot = {
+  currency: "YER",
+  rawMaterials: DEFAULT_RAW_MATERIALS,
+  products: DEFAULT_PRODUCTS_SPECS,
+  invoices: SAMPLE_INVOICES,
+  expenses: SAMPLE_EXPENSES,
+  cart: FACTORY_CART
+};
 
 export function computeProductMetrics(prodSpec: ProductSpec, rawMaterials: RawMaterial[]): ComputedProduct {
   const packSize = Number(prodSpec.packSize) || 100;
@@ -272,10 +289,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [posPricingMode, setPosPricingMode] = useState<PosPricingMode>("retail");
   const [rawMaterials, setRawMaterials] = useState<RawMaterial[]>(DEFAULT_RAW_MATERIALS);
   const [rawProducts, setRawProducts] = useState<ProductSpec[]>(DEFAULT_PRODUCTS_SPECS);
-  const [cart, setCart] = useState<CartItem[]>([
-    { prodId: "prod-1", qty: 2, customPrice: null },
-    { prodId: "prod-2", qty: 1, customPrice: null }
-  ]);
+  const [cart, setCart] = useState<CartItem[]>(FACTORY_CART);
   const [invoices, setInvoices] = useState<Invoice[]>(SAMPLE_INVOICES);
   const [expenses, setExpenses] = useState<Expense[]>(SAMPLE_EXPENSES);
   const [currentCalcProduct, setCurrentCalcProduct] = useState<ProductSpec>(DEFAULT_PRODUCTS_SPECS[0]);
@@ -308,17 +322,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const cloudUserRef = useRef<User | null>(null);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latestSnapshotRef = useRef<AppDataSnapshot>({
-    currency: 'YER',
-    rawMaterials: DEFAULT_RAW_MATERIALS,
-    products: DEFAULT_PRODUCTS_SPECS,
-    invoices: SAMPLE_INVOICES,
-    expenses: SAMPLE_EXPENSES,
-    cart: [
-      { prodId: 'prod-1', qty: 2, customPrice: null },
-      { prodId: 'prod-2', qty: 1, customPrice: null }
-    ]
-  });
+  const latestSnapshotRef = useRef<AppDataSnapshot>(FACTORY_SNAPSHOT);
 
   useEffect(() => {
     cloudUserRef.current = cloudUser;
@@ -402,6 +406,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   }, []);
 
   const performCloudPush = useCallback(async (uid: string, snapshot: AppDataSnapshot) => {
+    if (snapshotsEqual(snapshot, FACTORY_SNAPSHOT)) return;
     if (!navigator.onLine) {
       setSyncStatus('offline');
       return;
@@ -426,75 +431,44 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     try {
       const meta = getSyncMeta();
       const remote = await fetchCloudState(uid);
-      const localSnapshot = latestSnapshotRef.current;
-
-      if (!remote.exists || !remote.data) {
+      const localSnapshot = readLocalSnapshot(STORAGE_KEY) ?? latestSnapshotRef.current;
+      latestSnapshotRef.current = localSnapshot;
+      if (!remote.exists || !remote.data || isEmptySnapshot(remote.data)) {
         const syncedAt = await pushCloudState(uid, localSnapshot);
         setLastSyncedAt(syncedAt);
         setSyncStatus('synced');
-        if (interactive) showToast('تم رفع بياناتك المحلية إلى السحابة بنجاح', 'success');
+        if (interactive) showToast('الحساب فاضي، تم اعتماد بيانات هذا الجهاز ورفعها', 'success');
         return;
       }
 
-      const hasLocalSaved = Boolean(localStorage.getItem(STORAGE_KEY));
+      const remoteData = remote.data;
 
-      if (meta.lastSyncedUid !== uid) {
-        if (hasLocalSaved) {
-          setSyncConflict({
-            reason: 'initial_link',
-            localData: localSnapshot,
-            remoteData: remote.data,
-            remoteUpdatedAt: remote.updatedAt
-          });
-          setSyncStatus('pending');
-          return;
-        }
-        applySnapshotToState(remote.data, true);
+      if (snapshotsEqual(localSnapshot, remoteData)) {
+        saveSyncMeta({ ...meta, lastSyncedUid: uid, pendingChanges: false });
+        setSyncStatus('synced');
+        if (interactive) showToast('البيانات متزامنة بالفعل مع السحابة', 'info');
+        return;
+      }
+
+      if (snapshotsEqual(localSnapshot, FACTORY_SNAPSHOT)) {
+        applySnapshotToState(remoteData, true);
         const now = remote.updatedAt ?? Date.now();
         saveSyncMeta({ ...meta, lastSyncedAt: now, lastSyncedUid: uid, pendingChanges: false });
         setLastSyncedAt(now);
         setSyncStatus('synced');
-        if (interactive) showToast('تمت مزامنة البيانات من السحابة بنجاح', 'success');
+        showToast('الجهاز ما زال على ضبط المصنع، تم اعتماد بيانات الحساب', 'success');
         return;
       }
 
-      const remoteIsNewer = Boolean(
-        remote.updatedAt &&
-        (!meta.lastSyncedAt || remote.updatedAt > meta.lastSyncedAt) &&
-        remote.deviceId !== meta.deviceId
-      );
-
-      if (meta.pendingChanges && remoteIsNewer) {
-        setSyncConflict({
-          reason: 'both_modified',
-          localData: localSnapshot,
-          remoteData: remote.data,
-          remoteUpdatedAt: remote.updatedAt
-        });
-        setSyncStatus('pending');
-        return;
-      }
-
-      if (meta.pendingChanges) {
-        const syncedAt = await pushCloudState(uid, localSnapshot);
-        setLastSyncedAt(syncedAt);
-        setSyncStatus('synced');
-        if (interactive) showToast('تمت مزامنة التغييرات المحلية إلى السحابة', 'success');
-        return;
-      }
-
-      if (remoteIsNewer) {
-        applySnapshotToState(remote.data, true);
-        const now = remote.updatedAt ?? Date.now();
-        saveSyncMeta({ ...meta, lastSyncedAt: now, lastSyncedUid: uid, pendingChanges: false });
-        setLastSyncedAt(now);
-        setSyncStatus('synced');
-        if (interactive) showToast('تم تحديث البيانات من السحابة', 'success');
-        return;
-      }
-
-      setSyncStatus('synced');
-      if (interactive) showToast('البيانات متزامنة بالفعل مع السحابة', 'info');
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      setSyncConflict({
+        reason: 'both_modified',
+        localData: localSnapshot,
+        remoteData,
+        remoteUpdatedAt: remote.updatedAt
+      });
+      setSyncStatus('pending');
+      if (interactive) showToast('البيانات مختلفة على الجهاز والحساب. اختر ماذا يُعتمد', 'info');
     } catch (err) {
       console.error('Cloud reconcile error:', err);
       setSyncStatus('error');
@@ -598,7 +572,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setSyncStatus('syncing');
     try {
       if (choice === 'keep_local') {
-        const syncedAt = await pushCloudState(cloudUser.uid, syncConflict.localData);
+        const currentLocal = readLocalSnapshot(STORAGE_KEY) ?? syncConflict.localData;
+        const syncedAt = await pushCloudState(cloudUser.uid, currentLocal);
         setLastSyncedAt(syncedAt);
         showToast('تم الاحتفاظ بالبيانات المحلية ورفعها للسحابة', 'success');
       } else if (choice === 'use_cloud') {
@@ -650,18 +625,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     const user = cloudUserRef.current;
-    if (user) {
-      markPendingChanges();
-      if (!navigator.onLine) {
-        setSyncStatus('offline');
-        return;
-      }
-      setSyncStatus('pending');
-      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = setTimeout(() => {
-        performCloudPush(user.uid, latestSnapshotRef.current);
-      }, 2500);
+    if (!user || syncConflict) return;
+    if (snapshotsEqual(snapshot, FACTORY_SNAPSHOT)) {
+      if (navigator.onLine) reconcileWithCloud(user.uid, false);
+      return;
     }
+
+    markPendingChanges();
+    if (!navigator.onLine) {
+      setSyncStatus('offline');
+      return;
+    }
+    setSyncStatus('pending');
+    if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = setTimeout(() => {
+      performCloudPush(user.uid, latestSnapshotRef.current);
+    }, 2500);
   };
 
   const currencyConfig = CURRENCIES[currency] || CURRENCIES.YER;
@@ -1172,23 +1151,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setRawProducts(DEFAULT_PRODUCTS_SPECS);
     setInvoices(SAMPLE_INVOICES);
     setExpenses(SAMPLE_EXPENSES);
-    setCart([
-      { prodId: "prod-1", qty: 2, customPrice: null },
-      { prodId: "prod-2", qty: 1, customPrice: null }
-    ]);
+    setCart(FACTORY_CART);
     setCurrentCalcProduct(DEFAULT_PRODUCTS_SPECS[0]);
     saveToStorage(
       "YER",
       DEFAULT_RAW_MATERIALS,
       DEFAULT_PRODUCTS_SPECS,
       SAMPLE_INVOICES,
-      [
-        { prodId: "prod-1", qty: 2, customPrice: null },
-        { prodId: "prod-2", qty: 1, customPrice: null }
-      ],
+      FACTORY_CART,
       SAMPLE_EXPENSES
     );
-    showToast("تمت استعادة بيانات المصنع الافتراضية (12 منتج و 50 مادة خام)", "success");
+    if (!cloudUserRef.current || !navigator.onLine) {
+      showToast("تمت استعادة بيانات المصنع الافتراضية (12 منتج و 50 مادة خام)", "success");
+    }
   };
 
   const openPrintModal = (title: string, htmlContent: string) => {

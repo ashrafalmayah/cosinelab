@@ -172,6 +172,56 @@ function mergeById<T extends { id: string | number }>(localList: T[], remoteList
   return merged;
 }
 
+function normalizeCurrency(value: unknown): CurrencyCode {
+  if (value === 'SAR' || value === 'ر.س') return 'SAR';
+  if (value === 'USD' || value === '$') return 'USD';
+  return 'YER';
+}
+
+export function readLocalSnapshot(storageKey: string): AppDataSnapshot | null {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return {
+      currency: normalizeCurrency(parsed.currency),
+      rawMaterials: Array.isArray(parsed.rawMaterials) ? parsed.rawMaterials : [],
+      products: Array.isArray(parsed.products) ? parsed.products : [],
+      invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
+      expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+      cart: Array.isArray(parsed.cart) ? parsed.cart : []
+    };
+  } catch {
+    return null;
+  }
+}
+
+function stableValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableValue);
+  if (value && typeof value === 'object') {
+    const source = value as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(source).sort()) {
+      if (source[key] !== undefined) sorted[key] = stableValue(source[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+export function snapshotsEqual(local: AppDataSnapshot, remote: AppDataSnapshot): boolean {
+  return JSON.stringify(stableValue(local)) === JSON.stringify(stableValue(remote));
+}
+
+export function isEmptySnapshot(data: AppDataSnapshot | undefined): boolean {
+  if (!data) return true;
+  return data.products.length === 0
+    && data.rawMaterials.length === 0
+    && data.invoices.length === 0
+    && data.expenses.length === 0
+    && data.cart.length === 0;
+}
+
 export function mergeAppData(local: AppDataSnapshot, remote: AppDataSnapshot): AppDataSnapshot {
   return {
     currency: local.currency || remote.currency || 'YER',

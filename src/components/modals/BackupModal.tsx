@@ -177,7 +177,7 @@ export const BackupModal: React.FC = () => {
                     <p className="font-extrabold text-amber-900 text-xs">
                       {syncConflict.reason === 'initial_link'
                         ? 'تم العثور على بيانات محلية وأخرى سحابية. كيف تريد المتابعة؟'
-                        : 'يوجد تعديلات غير متزامنة محلياً وأخرى أحدث على السحابة:'}
+                        : 'البيانات متغيرة على الجهاز وعلى الحساب. اختر ما الذي يُعتمد:'}
                     </p>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                       <button
