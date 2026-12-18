@@ -3,6 +3,11 @@ node_modules
 dist
 dist-ssr
 *.local
+.env
+.firebase
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
 .vscode/*
 !.vscode/extensions.json
 .idea

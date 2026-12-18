@@ -12,6 +12,7 @@
     "@fontsource/cairo": "^5.3.0",
     "@fontsource/tajawal": "^5.3.0",
     "@phosphor-icons/web": "^2.1.2",
+    "firebase": "^13.4.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

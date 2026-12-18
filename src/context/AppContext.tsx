@@ -1,4 +1,23 @@
-import React, { createContext, useContext, useState, useEffect, useMemo, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback, ReactNode } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  isFirebaseConfigured,
+  signInWithGoogle,
+  resolveGoogleRedirect,
+  signOutGoogle,
+  subscribeToAuth
+} from '../services/firebase';
+import {
+  AppDataSnapshot,
+  CloudSyncConflict,
+  SyncStatus,
+  fetchCloudState,
+  getSyncMeta,
+  markPendingChanges,
+  mergeAppData,
+  pushCloudState,
+  saveSyncMeta
+} from '../services/cloudSync';
 import {
   RawMaterial,
   ProductSpec,
@@ -219,6 +238,18 @@ interface AppContextType {
   // PWA install modal state
   isPWAModalOpen: boolean;
   setIsPWAModalOpen: (b: boolean) => void;
+  // Cloud sync & Google Auth state
+  isOnline: boolean;
+  isFirebaseConfigured: boolean;
+  cloudUser: User | null;
+  authLoading: boolean;
+  syncStatus: SyncStatus;
+  lastSyncedAt: number | null;
+  syncConflict: CloudSyncConflict | null;
+  loginWithGoogle: () => Promise<void>;
+  logoutFromGoogle: () => Promise<void>;
+  syncNow: () => Promise<void>;
+  resolveSyncConflict: (choice: 'keep_local' | 'use_cloud' | 'merge') => Promise<void>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -252,6 +283,47 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
   const [isPWAModalOpen, setIsPWAModalOpen] = useState(false);
 
+  // Cloud sync & Auth state
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(isFirebaseConfigured);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(
+    isFirebaseConfigured ? 'signed_out' : 'unconfigured'
+  );
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(() => getSyncMeta().lastSyncedAt);
+  const [syncConflict, setSyncConflict] = useState<CloudSyncConflict | null>(null);
+
+  const cloudUserRef = useRef<User | null>(null);
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestSnapshotRef = useRef<AppDataSnapshot>({
+    currency: 'YER',
+    rawMaterials: DEFAULT_RAW_MATERIALS,
+    products: DEFAULT_PRODUCTS_SPECS,
+    invoices: SAMPLE_INVOICES,
+    expenses: SAMPLE_EXPENSES,
+    cart: [
+      { prodId: 'prod-1', qty: 2, customPrice: null },
+      { prodId: 'prod-2', qty: 1, customPrice: null }
+    ]
+  });
+
+  useEffect(() => {
+    cloudUserRef.current = cloudUser;
+  }, [cloudUser]);
+
+  useEffect(() => {
+    latestSnapshotRef.current = {
+      currency,
+      rawMaterials,
+      products: rawProducts,
+      invoices,
+      expenses,
+      cart
+    };
+  }, [currency, rawMaterials, rawProducts, invoices, expenses, cart]);
+
   // Initialize from LocalStorage
   useEffect(() => {
     try {
@@ -281,7 +353,267 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   }, []);
 
-  // Save to LocalStorage
+  const showToast = (message: string, type: ToastType = "success") => {
+    const id = Date.now().toString() + Math.random().toString();
+    setToasts(prev => [...prev, { id, message, type }]);
+    setTimeout(() => {
+      setToasts(prev => prev.filter(t => t.id !== id));
+    }, 3500);
+  };
+
+  const applySnapshotToState = useCallback((snap: AppDataSnapshot, writeLocal = true) => {
+    setCurrencyState(snap.currency || 'YER');
+    if (snap.rawMaterials?.length) setRawMaterials(snap.rawMaterials);
+    if (snap.products?.length) {
+      setRawProducts(snap.products);
+      setCurrentCalcProduct(snap.products[0]);
+    }
+    if (snap.invoices) setInvoices(snap.invoices);
+    if (snap.expenses) setExpenses(snap.expenses);
+    if (snap.cart) setCart(snap.cart);
+
+    latestSnapshotRef.current = snap;
+
+    if (writeLocal) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          currency: snap.currency,
+          rawMaterials: snap.rawMaterials,
+          products: snap.products,
+          invoices: snap.invoices,
+          cart: snap.cart,
+          expenses: snap.expenses
+        }));
+      } catch (e) {
+        console.error('Storage write error:', e);
+      }
+    }
+  }, []);
+
+  const performCloudPush = useCallback(async (uid: string, snapshot: AppDataSnapshot) => {
+    if (!navigator.onLine) {
+      setSyncStatus('offline');
+      return;
+    }
+    setSyncStatus('syncing');
+    try {
+      const syncedAt = await pushCloudState(uid, snapshot);
+      setLastSyncedAt(syncedAt);
+      setSyncStatus('synced');
+    } catch (err) {
+      console.error('Cloud push error:', err);
+      setSyncStatus('error');
+    }
+  }, []);
+
+  const reconcileWithCloud = useCallback(async (uid: string, interactive = false) => {
+    if (!navigator.onLine) {
+      setSyncStatus('offline');
+      return;
+    }
+    setSyncStatus('syncing');
+    try {
+      const meta = getSyncMeta();
+      const remote = await fetchCloudState(uid);
+      const localSnapshot = latestSnapshotRef.current;
+
+      if (!remote.exists || !remote.data) {
+        const syncedAt = await pushCloudState(uid, localSnapshot);
+        setLastSyncedAt(syncedAt);
+        setSyncStatus('synced');
+        if (interactive) showToast('تم رفع بياناتك المحلية إلى السحابة بنجاح', 'success');
+        return;
+      }
+
+      const hasLocalSaved = Boolean(localStorage.getItem(STORAGE_KEY));
+
+      if (meta.lastSyncedUid !== uid) {
+        if (hasLocalSaved) {
+          setSyncConflict({
+            reason: 'initial_link',
+            localData: localSnapshot,
+            remoteData: remote.data,
+            remoteUpdatedAt: remote.updatedAt
+          });
+          setSyncStatus('pending');
+          return;
+        }
+        applySnapshotToState(remote.data, true);
+        const now = remote.updatedAt ?? Date.now();
+        saveSyncMeta({ ...meta, lastSyncedAt: now, lastSyncedUid: uid, pendingChanges: false });
+        setLastSyncedAt(now);
+        setSyncStatus('synced');
+        if (interactive) showToast('تمت مزامنة البيانات من السحابة بنجاح', 'success');
+        return;
+      }
+
+      const remoteIsNewer = Boolean(
+        remote.updatedAt &&
+        (!meta.lastSyncedAt || remote.updatedAt > meta.lastSyncedAt) &&
+        remote.deviceId !== meta.deviceId
+      );
+
+      if (meta.pendingChanges && remoteIsNewer) {
+        setSyncConflict({
+          reason: 'both_modified',
+          localData: localSnapshot,
+          remoteData: remote.data,
+          remoteUpdatedAt: remote.updatedAt
+        });
+        setSyncStatus('pending');
+        return;
+      }
+
+      if (meta.pendingChanges) {
+        const syncedAt = await pushCloudState(uid, localSnapshot);
+        setLastSyncedAt(syncedAt);
+        setSyncStatus('synced');
+        if (interactive) showToast('تمت مزامنة التغييرات المحلية إلى السحابة', 'success');
+        return;
+      }
+
+      if (remoteIsNewer) {
+        applySnapshotToState(remote.data, true);
+        const now = remote.updatedAt ?? Date.now();
+        saveSyncMeta({ ...meta, lastSyncedAt: now, lastSyncedUid: uid, pendingChanges: false });
+        setLastSyncedAt(now);
+        setSyncStatus('synced');
+        if (interactive) showToast('تم تحديث البيانات من السحابة', 'success');
+        return;
+      }
+
+      setSyncStatus('synced');
+      if (interactive) showToast('البيانات متزامنة بالفعل مع السحابة', 'info');
+    } catch (err) {
+      console.error('Cloud reconcile error:', err);
+      setSyncStatus('error');
+      if (interactive) showToast('تعذر الاتصال بالسحابة، بياناتك محفوظة محلياً', 'error');
+    }
+  }, [applySnapshotToState]);
+
+  // Network online/offline listeners
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      const user = cloudUserRef.current;
+      if (user) {
+        reconcileWithCloud(user.uid, false);
+      }
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      if (cloudUserRef.current) {
+        setSyncStatus('offline');
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [reconcileWithCloud]);
+
+  // Firebase Auth subscription (offline-safe)
+  useEffect(() => {
+    if (!isFirebaseConfigured) {
+      setAuthLoading(false);
+      setSyncStatus('unconfigured');
+      return;
+    }
+
+    resolveGoogleRedirect().catch(() => {});
+
+    const unsubscribe = subscribeToAuth(user => {
+      setCloudUser(user);
+      setAuthLoading(false);
+      if (!user) {
+        setSyncConflict(null);
+        setSyncStatus('signed_out');
+        return;
+      }
+      if (!navigator.onLine) {
+        setSyncStatus(getSyncMeta().pendingChanges ? 'pending' : 'offline');
+        return;
+      }
+      reconcileWithCloud(user.uid, false);
+    });
+
+    return () => {
+      unsubscribe();
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    };
+  }, [reconcileWithCloud]);
+
+  const loginWithGoogle = async () => {
+    if (!isFirebaseConfigured) {
+      showToast('لم يتم إعداد مفاتيح Firebase في ملف .env بعد', 'error');
+      return;
+    }
+    if (!navigator.onLine) {
+      showToast('يتطلب تسجيل الدخول بحساب Google اتصالاً بالإنترنت', 'error');
+      return;
+    }
+    try {
+      await signInWithGoogle();
+    } catch (err: any) {
+      if (err?.code !== 'auth/popup-closed-by-user') {
+        console.error('Google sign-in error:', err);
+        showToast('تعذر تسجيل الدخول بحساب Google', 'error');
+      }
+    }
+  };
+
+  const logoutFromGoogle = async () => {
+    try {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      await signOutGoogle();
+      setSyncConflict(null);
+      setSyncStatus('signed_out');
+      showToast('تم تسجيل الخروج. بياناتك المحلية محفوظة على جهازك', 'info');
+    } catch (err) {
+      console.error('Sign out error:', err);
+      showToast('حدث خطأ أثناء تسجيل الخروج', 'error');
+    }
+  };
+
+  const syncNow = async () => {
+    if (!cloudUser) return;
+    await reconcileWithCloud(cloudUser.uid, true);
+  };
+
+  const resolveSyncConflict = async (choice: 'keep_local' | 'use_cloud' | 'merge') => {
+    if (!syncConflict || !cloudUser) return;
+    setSyncStatus('syncing');
+    try {
+      if (choice === 'keep_local') {
+        const syncedAt = await pushCloudState(cloudUser.uid, syncConflict.localData);
+        setLastSyncedAt(syncedAt);
+        showToast('تم الاحتفاظ بالبيانات المحلية ورفعها للسحابة', 'success');
+      } else if (choice === 'use_cloud') {
+        applySnapshotToState(syncConflict.remoteData, true);
+        const now = syncConflict.remoteUpdatedAt ?? Date.now();
+        const meta = getSyncMeta();
+        saveSyncMeta({ ...meta, lastSyncedAt: now, lastSyncedUid: cloudUser.uid, pendingChanges: false });
+        setLastSyncedAt(now);
+        showToast('تمت استعادة البيانات من السحابة بنجاح', 'success');
+      } else {
+        const merged = mergeAppData(syncConflict.localData, syncConflict.remoteData);
+        applySnapshotToState(merged, true);
+        const syncedAt = await pushCloudState(cloudUser.uid, merged);
+        setLastSyncedAt(syncedAt);
+        showToast('تم دمج البيانات المحلية والسحابية بنجاح', 'success');
+      }
+      setSyncConflict(null);
+      setSyncStatus('synced');
+    } catch (err) {
+      console.error('Conflict resolution error:', err);
+      setSyncStatus('error');
+      showToast('تعذر إتمام المزامنة، حاول مرة أخرى عند توفر الاتصال', 'error');
+    }
+  };
+
+  // Save to LocalStorage (always synchronous & primary; queues cloud sync if signed in)
   const saveToStorage = (
     curr: CurrencyCode,
     mats: RawMaterial[],
@@ -290,26 +622,35 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     crt: CartItem[],
     exps: Expense[] = expenses
   ) => {
+    const snapshot: AppDataSnapshot = {
+      currency: curr,
+      rawMaterials: mats,
+      products: prods,
+      invoices: invs,
+      cart: crt,
+      expenses: exps
+    };
+    latestSnapshotRef.current = snapshot;
+
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        currency: curr,
-        rawMaterials: mats,
-        products: prods,
-        invoices: invs,
-        cart: crt,
-        expenses: exps
-      }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
     } catch (e) {
       console.error("Storage save error:", e);
     }
-  };
 
-  const showToast = (message: string, type: ToastType = "success") => {
-    const id = Date.now().toString() + Math.random().toString();
-    setToasts(prev => [...prev, { id, message, type }]);
-    setTimeout(() => {
-      setToasts(prev => prev.filter(t => t.id !== id));
-    }, 3500);
+    const user = cloudUserRef.current;
+    if (user) {
+      markPendingChanges();
+      if (!navigator.onLine) {
+        setSyncStatus('offline');
+        return;
+      }
+      setSyncStatus('pending');
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = setTimeout(() => {
+        performCloudPush(user.uid, latestSnapshotRef.current);
+      }, 2500);
+    }
   };
 
   const currencyConfig = CURRENCIES[currency] || CURRENCIES.YER;
@@ -912,7 +1253,18 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         isBackupModalOpen,
         setIsBackupModalOpen,
         isPWAModalOpen,
-        setIsPWAModalOpen
+        setIsPWAModalOpen,
+        isOnline,
+        isFirebaseConfigured,
+        cloudUser,
+        authLoading,
+        syncStatus,
+        lastSyncedAt,
+        syncConflict,
+        loginWithGoogle,
+        logoutFromGoogle,
+        syncNow,
+        resolveSyncConflict
       }}
     >
       {children}

@@ -12,7 +12,11 @@ export const Header: React.FC = () => {
     rawMaterials,
     setIsBackupModalOpen,
     setIsPWAModalOpen,
-    exportBackupJSON
+    exportBackupJSON,
+    isOnline,
+    cloudUser,
+    syncStatus,
+    syncConflict
   } = useApp();
 
   const lowMaterialsCount = rawMaterials.filter(m => (Number(m.stockQty) || 0) <= (Number(m.minStockAlert) || 500)).length;
@@ -84,12 +88,24 @@ export const Header: React.FC = () => {
                 </span>
               </div>
               <p className="text-[10px] sm:text-xs text-emeraldLab-200 flex items-center gap-1 mt-0.5">
-                <span className="inline-flex items-center gap-1 text-emerald-300 font-medium shrink-0">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                  <span>أوفلاين جاهز</span>
+                <span className={`inline-flex items-center gap-1 font-medium shrink-0 ${isOnline ? 'text-emerald-300' : 'text-amber-300'}`}>
+                  <span className={`w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`}></span>
+                  <span>{isOnline ? 'أوفلاين جاهز' : 'وضع أوفلاين'}</span>
                 </span>
                 <span className="text-emeraldLab-400">|</span>
-                <span className="truncate">حفظ محلي</span>
+                <span className="truncate">
+                  {cloudUser
+                    ? syncConflict
+                      ? 'يتطلب تأكيد المزامنة'
+                      : syncStatus === 'syncing'
+                        ? 'جاري المزامنة...'
+                        : syncStatus === 'synced'
+                          ? 'متزامن سحابياً'
+                          : syncStatus === 'pending' || syncStatus === 'offline'
+                            ? 'حفظ محلي (بانتظار الشبكة)'
+                            : 'حفظ محلي'
+                    : 'حفظ محلي'}
+                </span>
               </p>
             </div>
           </div>
@@ -131,14 +147,17 @@ export const Header: React.FC = () => {
               <span>تصدير</span>
             </button>
 
-            {/* Backup / Restore Modal Trigger */}
+            {/* Backup / Restore & Cloud Sync Modal Trigger */}
             <button
               onClick={() => setIsBackupModalOpen(true)}
-              className="bg-emeraldLab-900/80 hover:bg-emeraldLab-700 border border-emeraldLab-600 text-emeraldLab-100 font-semibold p-2 sm:px-3 sm:py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition active:scale-95"
-              title="نسخ احتياطي / استعادة"
+              className="relative bg-emeraldLab-900/80 hover:bg-emeraldLab-700 border border-emeraldLab-600 text-emeraldLab-100 font-semibold p-2 sm:px-3 sm:py-1.5 rounded-xl text-xs flex items-center gap-1.5 transition active:scale-95"
+              title="النسخ الاحتياطي والمزامنة السحابية"
             >
-              <i className="ph-bold ph-database text-base text-emerald-300"></i>
-              <span className="hidden lg:inline">نسخ احتياطي</span>
+              <i className={`ph-bold ${cloudUser ? 'ph-cloud-check text-sky-300' : 'ph-database text-emerald-300'} text-base`}></i>
+              <span className="hidden lg:inline">{cloudUser ? 'المزامنة والنسخ' : 'نسخ احتياطي'}</span>
+              {syncConflict && (
+                <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-400 ring-2 ring-emeraldLab-900"></span>
+              )}
             </button>
           </div>
         </div>
