@@ -148,8 +148,9 @@ export const POSScreen: React.FC = () => {
   cart.forEach(c => {
     const prod = products.find(p => p.id === c.prodId);
     if (!prod) return;
-    const defaultPrice = isWholesale ? +(prod.sellingPrice * 0.8).toFixed(2) : prod.sellingPrice;
-    const unitPrice = c.customPrice !== null ? Number(c.customPrice) : defaultPrice;
+    const catalogPrice = isWholesale ? +(prod.sellingPrice * 0.8).toFixed(2) : prod.sellingPrice;
+    const isOverridden = c.customPrice !== null;
+    const unitPrice = isOverridden ? Number(c.customPrice) : catalogPrice;
     const lineTotal = +(unitPrice * c.qty).toFixed(2);
     const lineCost = +(prod.totalUnitCost * c.qty).toFixed(2);
     const lineProfit = +(lineTotal - lineCost).toFixed(2);
@@ -165,6 +166,8 @@ export const POSScreen: React.FC = () => {
       sizeText: `${prod.packSize} ${prod.unit}`,
       qty: c.qty,
       unitPrice,
+      catalogPrice,
+      isOverridden,
       unitCost: prod.totalUnitCost,
       lineTotal,
       lineCost,
@@ -316,7 +319,7 @@ export const POSScreen: React.FC = () => {
                 <span className="font-extrabold text-xs sm:text-sm text-emeraldLab-800 shrink-0">{formatMoney(item.lineTotal)}</span>
               </div>
 
-              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/60">
                 {/* Quantity Controls */}
                 <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl p-0.5">
                   <button
@@ -334,17 +337,30 @@ export const POSScreen: React.FC = () => {
                   </button>
                 </div>
 
-                {/* Editable Unit Price */}
+                {/* Sale price for this invoice — overrides catalog / multiplier price */}
                 <div className="flex items-center gap-1.5 text-xs">
-                  <span className="text-slate-500">السعر ({currencySymbol}):</span>
+                  <span className="text-slate-500">سعر البيع ({currencySymbol}):</span>
                   <input
                     type="number"
                     min="0"
                     step="any"
                     value={toDisplayPrice(item.unitPrice)}
                     onChange={e => updateCartCustomPrice(item.prodId, fromDisplayPrice(e.target.value))}
-                    className="w-20 px-1.5 py-1 rounded-lg border border-slate-300 text-center font-bold text-xs bg-white"
+                    className={`w-20 px-1.5 py-1 rounded-lg border text-center font-bold text-xs bg-white ${
+                      item.isOverridden ? 'border-goldLab-400 text-goldLab-900' : 'border-slate-300'
+                    }`}
+                    aria-label={`سعر بيع ${item.shortName}`}
                   />
+                  {item.isOverridden && (
+                    <button
+                      type="button"
+                      onClick={() => updateCartCustomPrice(item.prodId, null)}
+                      title="الرجوع لسعر المنتج"
+                      className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center"
+                    >
+                      <i className="ph-bold ph-arrow-counter-clockwise text-sm"></i>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -720,6 +736,11 @@ export const POSScreen: React.FC = () => {
                             <i className={`ph-fill ${getCategoryIcon(prod.category)} text-goldLab-600`}></i>
                             {prod.category}
                           </span>
+                          {prod.pricingMode === 'custom' && (
+                            <span className="px-2 py-0.5 rounded-lg bg-goldLab-50 text-goldLab-800 border border-goldLab-200 text-[10px] font-extrabold">
+                              سعر مخصص
+                            </span>
+                          )}
                           {stock <= 0 ? (
                             <span className="px-2 py-0.5 rounded-lg bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-extrabold flex items-center gap-1">
                               <i className="ph-bold ph-warning-circle"></i>نافد (0)

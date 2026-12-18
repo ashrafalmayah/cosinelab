@@ -119,8 +119,8 @@ export const CatalogScreen: React.FC = () => {
                     <div className="text-xs font-extrabold text-slate-800">{toDisplayPrice(prod.totalUnitCost).toFixed(2)}</div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-slate-400">المعامل</div>
-                    <div className="text-xs font-extrabold text-goldLab-700">{prod.multiplier}x</div>
+                    <div className="text-[10px] text-slate-400">التسعير</div>
+                    <div className="text-xs font-extrabold text-goldLab-700">{prod.pricingMode === 'custom' ? 'مخصص' : `${prod.multiplier}x`}</div>
                   </div>
                   <div>
                     <div className="text-[10px] text-slate-400">سعر البيع ({currencySymbol})</div>
@@ -189,7 +189,7 @@ export const CatalogScreen: React.FC = () => {
                 <th className="py-3 px-3 text-center">تكلفة الخامات</th>
                 <th className="py-3 px-3 text-center">التعبئة والتشغيل</th>
                 <th className="py-3 px-3 text-center">التكلفة الكلية</th>
-                <th className="py-3 px-3 text-center">المعامل</th>
+                <th className="py-3 px-3 text-center">التسعير</th>
                 <th className="py-3 px-3 text-center">سعر البيع</th>
                 <th className="py-3 px-3 text-center">صافي الربح</th>
                 <th className="py-3 px-3 text-center">المخزون</th>
@@ -221,7 +221,7 @@ export const CatalogScreen: React.FC = () => {
                     <td className="py-3 px-3 text-center font-semibold">{prod.rawMaterialsCost.toFixed(2)}</td>
                     <td className="py-3 px-3 text-center text-slate-600">{packAndOh.toFixed(2)}</td>
                     <td className="py-3 px-3 text-center font-extrabold text-slate-900">{prod.totalUnitCost.toFixed(2)}</td>
-                    <td className="py-3 px-3 text-center font-bold text-goldLab-700">{prod.multiplier}x</td>
+                    <td className="py-3 px-3 text-center font-bold text-goldLab-700">{prod.pricingMode === 'custom' ? 'مخصص' : `${prod.multiplier}x`}</td>
                     <td className="py-3 px-3 text-center font-extrabold text-emeraldLab-800">{prod.sellingPrice.toFixed(2)}</td>
                     <td className="py-3 px-3 text-center font-extrabold text-emerald-600">+{prod.unitProfit.toFixed(2)}</td>
                     <td className="py-3 px-3 text-center">

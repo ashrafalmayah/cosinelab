@@ -14,6 +14,8 @@ export interface Ingredient {
   pct: number;
 }
 
+export type ProductPricingMode = 'multiplier' | 'custom';
+
 export interface ProductSpec {
   id: string;
   name: string;
@@ -26,6 +28,10 @@ export interface ProductSpec {
   overheadCost?: number;
   targetTotalCost?: number;
   multiplier: number;
+  /** multiplier = cost × factor; custom = fixed selling price in YER */
+  pricingMode?: ProductPricingMode;
+  /** Fixed unit selling price in YER. Used when pricingMode is custom. */
+  customPrice?: number | null;
   stockQty?: number;
   minStockAlert?: number;
   hasWater?: boolean;
@@ -42,6 +48,9 @@ export interface ComputedProduct extends ProductSpec {
   activeCostSum: number;
   rawMaterialsCost: number;
   totalUnitCost: number;
+  pricingMode: ProductPricingMode;
+  customPrice: number | null;
+  multiplierPrice: number;
   sellingPrice: number;
   unitProfit: number;
   stockQty: number;
@@ -61,6 +70,8 @@ export interface EnrichedCartItem {
   sizeText: string;
   qty: number;
   unitPrice: number;
+  catalogPrice: number;
+  isOverridden: boolean;
   unitCost: number;
   lineTotal: number;
   lineCost: number;

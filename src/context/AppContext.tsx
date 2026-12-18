@@ -48,6 +48,11 @@ export function computeProductMetrics(prodSpec: ProductSpec, rawMaterials: RawMa
   const containerCost = Number(prodSpec.containerCost) || 0;
   const labelCost = Number(prodSpec.labelCost) || 0;
   const multiplier = Number(prodSpec.multiplier) || 2.5;
+  const pricingMode = prodSpec.pricingMode === 'custom' ? 'custom' : 'multiplier';
+  const parsedCustom = Number(prodSpec.customPrice);
+  const customPrice = prodSpec.customPrice == null || Number.isNaN(parsedCustom)
+    ? null
+    : Math.max(0, +parsedCustom.toFixed(2));
   const hasWater = prodSpec.hasWater !== false;
 
   let activePctSum = 0;
@@ -75,7 +80,10 @@ export function computeProductMetrics(prodSpec: ProductSpec, rawMaterials: RawMa
     : Math.max(0.15, +(Number(prodSpec.targetTotalCost || 0) - rawMaterialsCost - containerCost - labelCost).toFixed(2));
 
   const totalUnitCost = +(rawMaterialsCost + containerCost + labelCost + overheadCost).toFixed(2);
-  const sellingPrice = +(totalUnitCost * multiplier).toFixed(2);
+  const multiplierPrice = +(totalUnitCost * multiplier).toFixed(2);
+  const sellingPrice = pricingMode === 'custom' && customPrice !== null
+    ? customPrice
+    : multiplierPrice;
   const unitProfit = +(sellingPrice - totalUnitCost).toFixed(2);
   const stockQty = prodSpec.stockQty !== undefined ? Number(prodSpec.stockQty) : 40;
   const minStockAlert = prodSpec.minStockAlert !== undefined ? Number(prodSpec.minStockAlert) : 10;
@@ -91,6 +99,9 @@ export function computeProductMetrics(prodSpec: ProductSpec, rawMaterials: RawMa
     activeCostSum: +activeCostSum.toFixed(2),
     rawMaterialsCost,
     totalUnitCost,
+    pricingMode,
+    customPrice,
+    multiplierPrice,
     sellingPrice,
     unitProfit,
     stockQty,
@@ -199,7 +210,7 @@ interface AppContextType {
   showToast: (message: string, type?: ToastType) => void;
   addToCart: (prodId: string) => void;
   updateCartQty: (prodId: string, delta: number) => void;
-  updateCartCustomPrice: (prodId: string, val: string | number) => void;
+  updateCartCustomPrice: (prodId: string, val: string | number | null) => void;
   clearCart: () => void;
   completeSale: (customerName: string, discount: number, customDate?: string) => void;
   deleteInvoice: (idx: number) => void;
@@ -723,10 +734,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     saveToStorage(currency, rawMaterials, rawProducts, invoices, updated);
   };
 
-  const updateCartCustomPrice = (prodId: string, val: string | number) => {
-    const num = parseFloat(String(val));
-    const price = isNaN(num) || num < 0 ? 0 : num;
-    const updated = cart.map(c => c.prodId === prodId ? { ...c, customPrice: price } : c);
+  const updateCartCustomPrice = (prodId: string, val: string | number | null) => {
+    const updated = cart.map(c => {
+      if (c.prodId !== prodId) return c;
+      if (val === null || val === '') return { ...c, customPrice: null };
+      const num = parseFloat(String(val));
+      const price = isNaN(num) || num < 0 ? 0 : num;
+      return { ...c, customPrice: price };
+    });
     setCart(updated);
     saveToStorage(currency, rawMaterials, rawProducts, invoices, updated);
   };
@@ -891,6 +906,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       labelCost: 1.00,
       overheadCost: 0.35,
       multiplier: 2.5,
+      pricingMode: 'multiplier',
+      customPrice: null,
       hasWater: true,
       ingredients: [
         { matId: 2, pct: 4.0 },

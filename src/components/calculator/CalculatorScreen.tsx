@@ -7,6 +7,7 @@ export const CalculatorScreen: React.FC = () => {
     products,
     rawMaterials,
     currentCalcProduct,
+    setCurrentCalcProduct,
     loadProductIntoCalculator,
     resetCalculatorToNew,
     updateCalcField,
@@ -123,7 +124,7 @@ export const CalculatorScreen: React.FC = () => {
           </div>
           <div class="p-3 rounded-lg bg-slate-50 border border-slate-200">
             <div>التكلفة النهائية للعبوة: <strong>${formatMoney(computed.totalUnitCost)}</strong></div>
-            <div>سعر البيع (${computed.multiplier}x): <strong>${formatMoney(computed.sellingPrice)}</strong></div>
+            <div>سعر البيع (${computed.pricingMode === 'custom' ? 'مخصص' : computed.multiplier + 'x'}): <strong>${formatMoney(computed.sellingPrice)}</strong></div>
           </div>
           <div class="p-3 rounded-lg bg-emerald-50 border border-emerald-200">
             <div>صافي ربح العبوة: <strong>${formatMoney(computed.unitProfit)}</strong></div>
@@ -176,7 +177,9 @@ export const CalculatorScreen: React.FC = () => {
       {/* Commercial Pricing Result */}
       <div className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-br from-emeraldLab-900 to-emeraldLab-800 text-white space-y-2.5 shadow-md">
         <div className="flex items-center justify-between">
-          <span className="text-xs text-emeraldLab-200">سعر البيع المقترح ({computed.multiplier}x):</span>
+          <span className="text-xs text-emeraldLab-200">
+            {computed.pricingMode === 'custom' ? 'سعر البيع المخصص:' : `سعر البيع المقترح (${computed.multiplier}x):`}
+          </span>
           <span className="text-xl sm:text-2xl font-extrabold text-goldLab-300">{formatMoney(computed.sellingPrice)}</span>
         </div>
         <div className="flex items-center justify-between text-xs pt-2 border-t border-emeraldLab-700/80">
@@ -444,34 +447,94 @@ export const CalculatorScreen: React.FC = () => {
                 />
               </div>
 
-              {/* Multiplier */}
-              <div>
-                <label className="block font-bold text-slate-600 mb-1">المعامل:</label>
-                <div className="flex items-center gap-1">
-                  <input
-                    type="number"
-                    min="0.5"
-                    step="any"
-                    value={currentCalcProduct.multiplier}
-                    onChange={e => updateCalcField('multiplier', Math.max(0.5, parseFloat(e.target.value) || 2.5))}
-                    className="w-full px-1.5 py-2 rounded-xl border border-slate-200 font-extrabold text-xs text-center bg-slate-50 text-goldLab-900"
-                  />
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    {[2.0, 2.5, 3.0].map(m => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setMultiplier(m)}
-                        className={`px-1.5 py-1.5 rounded-lg text-[10px] font-bold ${
-                          currentCalcProduct.multiplier === m
-                            ? 'bg-goldLab-600 text-white'
-                            : 'bg-slate-100 text-slate-700'
-                        }`}
-                      >
-                        {m}x
-                      </button>
-                    ))}
+              {/* Pricing: multiplier or fixed custom price */}
+              <div className="col-span-2 sm:col-span-3">
+                <label className="block font-bold text-slate-600 mb-1">تسعير البيع:</label>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => updateCalcField('pricingMode', 'multiplier')}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                        computed.pricingMode !== 'custom'
+                          ? 'bg-goldLab-600 text-white shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      معامل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCurrentCalcProduct(prev => {
+                          const suggested = computeProductMetrics(
+                            { ...prev, pricingMode: 'multiplier', customPrice: null },
+                            rawMaterials
+                          ).sellingPrice;
+                          return {
+                            ...prev,
+                            pricingMode: 'custom',
+                            customPrice: prev.customPrice != null ? prev.customPrice : suggested
+                          };
+                        });
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                        computed.pricingMode === 'custom'
+                          ? 'bg-emeraldLab-800 text-white shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      سعر مخصص
+                    </button>
                   </div>
+
+                  {computed.pricingMode === 'custom' ? (
+                    <div className="flex flex-1 items-center gap-2 min-w-0">
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={toDisplayPrice(currentCalcProduct.customPrice ?? computed.sellingPrice)}
+                        onChange={e => updateCalcField('customPrice', Math.max(0, fromDisplayPrice(e.target.value)))}
+                        className="w-28 px-2 py-2 rounded-xl border border-emeraldLab-300 font-extrabold text-xs text-center bg-emeraldLab-50 text-emeraldLab-900"
+                        aria-label="سعر البيع المخصص"
+                      />
+                      <span className="text-[11px] font-bold text-slate-500 truncate">
+                        {currencySymbol} · مقترح المعامل {formatMoney(computed.multiplierPrice)}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex flex-1 items-center gap-1 min-w-0">
+                      <input
+                        type="number"
+                        min="0.5"
+                        step="any"
+                        value={currentCalcProduct.multiplier}
+                        onChange={e => updateCalcField('multiplier', Math.max(0.5, parseFloat(e.target.value) || 2.5))}
+                        className="w-20 px-1.5 py-2 rounded-xl border border-slate-200 font-extrabold text-xs text-center bg-slate-50 text-goldLab-900"
+                        aria-label="معامل سعر البيع"
+                      />
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {[2.0, 2.5, 3.0].map(m => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setMultiplier(m)}
+                            className={`px-1.5 py-1.5 rounded-lg text-[10px] font-bold ${
+                              currentCalcProduct.multiplier === m
+                                ? 'bg-goldLab-600 text-white'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {m}x
+                          </button>
+                        ))}
+                      </div>
+                      <span className="text-[11px] font-bold text-slate-500 truncate">
+                        = {formatMoney(computed.multiplierPrice)}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
